@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# ============================================================
+#  sgvpn — 新加坡网络一键开关 CLI
+# ------------------------------------------------------------
+#  sgvpn on | off | toggle | restart      一键开/关全部流量走新加坡
+#  sgvpn status                           运行状态 + 当前节点 + 出口 IP
+#  sgvpn list                             节点列表 (含延迟)
+#  sgvpn use <序号|名称>                   切换节点
+#  sgvpn test                             全部节点测速
+#  sgvpn ip                               查看出口 IP / 归属地
+#  sgvpn mode rule|global                 分流模式 / 全局模式
+#  sgvpn sub [update]                     重新拉订阅并重启
+#  sgvpn web [start|stop]                 启动一键开关网页面板
+#  sgvpn log [-n 200]                     查看日志
+#  sgvpn env                              打印可直接 source 的代理环境变量
+#  sgvpn lan on|off                       局域网共享代理（手机/TV 也能用）
+#  sgvpn watch start|stop|status         掉线自动重连守护
+#  sgvpn autostart on|off|status          开机自启
+# ============================================================
+SG_HOME="${SG_HOME:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+export SG_HOME
+. "$SG_HOME/lib/common.sh"
+
+PROXY="http://127.0.0.1:${MIXED_PORT:-7890}"
+
+cmd_ip() {
+  local out ip loc colo
+  out=$(curl -sS -x "$PROXY" --max-time 12 "http://ip-api.com/json/?fields=status,country,countryCode,regionName,city,isp,query" 2>/dev/null)
+  if printf '%s' "$out" | grep -q '"status":"success"'; then
+    printf '%s' "$out" | python3 -c 'import sys,json;d=json.load(sys.stdin);print("{}  {} ({}) {} / {}  ISP={}".format(d.get("query"),d.get("country",""),d.get("countryCode",""),d.get("regionName",""),d.get("city",""),d.get("isp","")))'
+    return 0
+  fi
+  out=$(curl -sS -x "$PROXY" --max-time 12 "https://www.cloudflare.com/cdn-cgi/trace" 2>/dev/null)
+  ip=$(printf '%s\n' "$out" | sed -n 's/^ip=//p' | head -1)
+  loc=$(printf '%s\n' "$out" | sed -n 's/^loc=//p' | head -1)
+  colo=$(printf '%s\n' "$out" | sed -n 's/^colo=//p' | head -1)
+  if [ -n "$ip" ]; then echo "$ip  $loc ($colo)"; return 0; fi
+  echo "$(c_r '出口 IP 查询失败（节点不通或网络受限）')"; return 1
+}
+
+cmd_status() {
+  local json="${1:-}"
+  local running="false" mode="" sel="" up="" tun="off"
+  is_running && running="true"
+  if [ "$running" = "true" ]; then
+    mode=$(api /configs 2>/dev/null | json_get 'd.get("mode","")')
+    sel=$(api "/proxies/${MAIN_GROUP:-SG}" 2>/dev/null | json_get 'd.get("now","")')
+    up=$(ps -o etime= -p "$(cat "$SG_PID")" 2>/dev/null | tr -d ' ')
+    tun_enabled && tun="on"
+  fi
+  if [ "$json" = "--json" ]; then
+    python3 - "$running" "$mode" "$sel" "$up" "$tun" <<'PY'
+import json,sys
+r,mode,sel,up,tun=sys.argv[1:6]
+print(json.dumps({"running":r=="true","mode":mode,"selected":sel,"uptime":up,
+                  "tun":tun=="on","mixed_port":int(__import__("os").environ.get("MIXED_PORT",7890))}))
+PY
+    return
+  fi
+  echo "──────────────────────────────────────────────"
+  if [ "$running" = "true" ]; then
+    echo " 状态    : $(c_g '● 已开启')  (PID $(cat "$SG_PID"), 运行 $up)"
+  else
+    echo " 状态    : $(c_r '○ 已关闭')  (流量直连)"
+  fi
+  echo " 代理    : $(c_b "$PROXY")   HTTP/SOCKS5 同端口  TUN=$( [ "$tun" = on ] && c_g on || echo off )"
+  echo " 模式    : ${mode:-n/a}      当前节点: $(c_y "${sel:-未选择}")"
+  echo " 面板    : http://127.0.0.1:${WEB_PORT:-18081}   (sgvpn web start)"
+  if [ "$running" = "true" ]; then
+    printf " 出口 IP : "; cmd_ip || true
+  fi
+  echo "──────────────────────────────────────────────"
+}
+
+cmd_list() {
+  need_running
+  python3 - "$SG_NODES" "$API" "$CONTROLLER_SECRET" <<'PY'
+import json,sys,urllib.request
+nodes_f,api,secret=sys.argv[1:4]
+try: nd=json.load(open(nodes_f))
+except Exception: nd={"all":[],"sg":[]}
+def get(p):
+    r=urllib.request.Request(api+p,headers={"Authorization":"Bearer "+secret})
+    return json.load(urllib.request.urlopen(r,timeout=5))
+px=get("/proxies")
+hist={}
+for k,v in px.get("proxies",{}).items():
+    h=(v.get("history") or [])
+    hist[k]=h[-1].get("delay") if h else None
+sg=nd.get("sg") or [n for n in nd.get("all",[])]
+print(f"新加坡节点 {len(sg)} 个:")
+for i,n in enumerate(sg,1):
+    d=hist.get(n); d=f"{d}ms" if d else "-"
+    print(f"  [{i}] {n:<28} {d}")
+PY
+}
+
+cmd_use() {
+  need_running
+  local arg="$1"
+  [ -z "$arg" ] && die "用法: sgvpn use <序号|节点名|auto>"
+  local name="$arg"
+  case "$arg" in
+    auto|自动|自动选择) name="自动选择";;
+  esac
+  if [[ "$arg" =~ ^[0-9]+$ ]]; then
+    name=$(python3 -c "
+import json;d=json.load(open('$SG_NODES'));sg=d.get('sg') or d['all']
+print(sg[$arg-1] if 0<$arg<=len(sg) else '')")
+    [ -z "$name" ] && die "序号超出范围"
+  fi
+  local prev
+  prev=$(api "/proxies/${MAIN_GROUP:-SG}" 2>/dev/null | json_get 'd.get("now","")')
+  if set_group "$name" | grep -q OK; then
+    log "已切换到 $(c_y "$name")，验证连通性…"
+    sleep 1.5
+    if proxy_probe 12; then
+      log "$(c_g '✔ 节点可用')  $(cmd_ip)"
+    else
+      warn_node "$name" "$prev"
+    fi
+  else
+    die "切换失败: $name"
+  fi
+}
+
+warn_node() {
+  log "$(c_r "✘ $1 不通")，自动回退…"
+  if [ -n "$2" ] && set_group "$2" | grep -q OK; then
+    sleep 1; proxy_probe && { log "已回退到 $(c_y "$2")"; return; }
+  fi
+  sg_heal
+}
+
+cmd_test() {
+  need_running
+  log "节点测速中（最长 25s）..."
+  python3 - "$API" "$CONTROLLER_SECRET" "${MAIN_GROUP:-SG}" "$SG_NODES" <<'PY'
+import json,sys,urllib.parse,urllib.request
+api,secret,group,nf=sys.argv[1:5]
+qs=urllib.parse.urlencode({"url":"http://www.gstatic.com/generate_204","timeout":"5000"})
+p=f"/group/{urllib.parse.quote(group)}/delay?{qs}"
+req=urllib.request.Request(api+p,headers={"Authorization":"Bearer "+secret})
+try:
+    g=json.loads(urllib.request.urlopen(req,timeout=30).read().decode())
+except Exception as e:
+    print("测速失败:",e); sys.exit(0)
+for n,d in sorted(g.items(),key=lambda x:(x[1]<=0,x[1])):
+    print("  {:<28} {}".format(n,(str(d)+"ms") if d else "超时"))
+PY
+}
+
+cmd_env() {
+  cat <<EOF
+export http_proxy=http://127.0.0.1:${MIXED_PORT}
+export https_proxy=http://127.0.0.1:${MIXED_PORT}
+export all_proxy=socks5h://127.0.0.1:${MIXED_PORT}
+export HTTP_PROXY=\$http_proxy HTTPS_PROXY=\$https_proxy ALL_PROXY=\$all_proxy
+export no_proxy=localhost,127.0.0.1,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+EOF
+}
+
+cmd_web() {
+  local act="${1:-start}"
+  local pif="$SG_VAR/webui.pid"
+  case "$act" in
+    stop)
+      [ -f "$pif" ] && kill "$(cat "$pif")" 2>/dev/null; rm -f "$pif"
+      log "面板已停止"; return;;
+  esac
+  if [ -f "$pif" ] && kill -0 "$(cat "$pif")" 2>/dev/null; then
+    log "面板已在运行: $(c_b "http://127.0.0.1:${WEB_PORT:-18081}")"; return
+  fi
+  nohup python3 "$SG_HOME/webui/server.py" >>"$SG_VAR/webui.log" 2>&1 &
+  echo $! > "$pif"; sleep 0.6
+  log "面板已启动: $(c_b "http://127.0.0.1:${WEB_PORT:-18081}")"
+}
+
+cmd_autostart() {
+  local act="${1:-status}"
+  local unit="$HOME/.config/systemd/user/sgvpn.service"
+  local cronline="@reboot $SG_HOME/lib/boot.sh --daemon >/dev/null 2>&1  # sgvpn"
+  case "$act" in
+    on)
+      mkdir -p "$(dirname "$unit")" 2>/dev/null
+      cat > "$unit" 2>/dev/null <<EOF || unit="$SG_HOME/etc/sgvpn.service"
+[Unit]
+Description=SG-VPN (mihomo, Singapore)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=SG_HOME=$SG_HOME
+ExecStart=$SG_HOME/lib/boot.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+      [ -f "$unit" ] || cat > "$SG_HOME/etc/sgvpn.service" <<EOF
+[Unit]
+Description=SG-VPN (mihomo, Singapore)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=SG_HOME=$SG_HOME
+ExecStart=$SG_HOME/lib/boot.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+      systemctl --user daemon-reload 2>/dev/null
+      if systemctl --user enable --now sgvpn.service 2>/dev/null; then
+        log "已启用 systemd --user 开机自启"
+      elif command -v crontab >/dev/null && ( crontab -l 2>/dev/null | grep -v '# sgvpn' ; echo "$cronline" ) | crontab - 2>/dev/null; then
+        log "已写入 crontab @reboot 自启"
+      else
+        log "$(c_y "无 systemd/crontab 权限，已生成 $SG_HOME/etc/sgvpn.service")"
+        log "$(c_y "开机启动请加入: $SG_HOME/bin/sgvpn on")"
+      fi;;
+    off)
+      systemctl --user disable --now sgvpn.service 2>/dev/null
+      ( crontab -l 2>/dev/null | grep -v '# sgvpn' ) | crontab - 2>/dev/null
+      log "已关闭开机自启";;
+    *)
+      if [ -f "$unit" ] && systemctl --user is-enabled sgvpn.service >/dev/null 2>&1; then log "systemd --user: 已启用"
+      elif crontab -l 2>/dev/null | grep -q '# sgvpn'; then log "crontab @reboot: 已启用"
+      else log "未启用"; fi;;
+  esac
+}
+
+tun_capable() {
+  local cap
+  cap=$(awk '/^CapEff:/{print $2}' /proc/self/status 2>/dev/null)
+  [ -n "$cap" ] && [ $(( 0x$cap & (1<<12) )) -ne 0 ]
+}
+
+cmd_tun() {
+  local act="${1:-status}"
+  case "$act" in
+    on)
+      tun_capable || log "$(c_y '当前用户无 CAP_NET_ADMIN：TUN 需要 root，例如 sudo sgvpn tun on')"
+      sed -i 's/^TUN=.*/TUN=true/' "$SG_ETC/profile.conf"
+      python3 "$SG_HOME/lib/sub2cfg.py" fetch >/dev/null || die "重生成配置失败"
+      if is_running; then sg_restart; else sg_start; fi
+      sed -n '/^tun:/,/^[a-z]/p' "$SG_CONF" | head -8
+      ;;
+    off)
+      sed -i 's/^TUN=.*/TUN=false/' "$SG_ETC/profile.conf"
+      python3 "$SG_HOME/lib/sub2cfg.py" fetch >/dev/null || die "重生成配置失败"
+      is_running && sg_restart
+      log "TUN 已关闭 → 代理模式"
+      ;;
+    *)
+      sed -n '/^tun:/,/^[a-z]/p' "$SG_CONF" | head -8
+      tun_capable && log "CAP_NET_ADMIN: 可用" || log "$(c_y 'CAP_NET_ADMIN: 不可用（需 root）')"
+      ;;
+  esac
+}
+
+cmd_watch() {
+  local act="${1:-status}" pif="$SG_VAR/watchdog.pid"
+  case "$act" in
+    start)
+      if [ -f "$pif" ] && kill -0 "$(cat "$pif")" 2>/dev/null; then log "守护已在运行 (PID $(cat "$pif"))"; return; fi
+      nohup bash "$SG_HOME/lib/watchdog.sh" >>"$SG_VAR/watchdog.log" 2>&1 &
+      echo $! > "$pif"; sleep 0.4
+      log "守护已启动 (PID $(cat "$pif"))，掉线自动重启 / 自动切换节点";;
+    stop)
+      [ -f "$pif" ] && kill "$(cat "$pif")" 2>/dev/null; rm -f "$pif"; log "守护已停止";;
+    *)  if [ -f "$pif" ] && kill -0 "$(cat "$pif")" 2>/dev/null; then log "运行中 (PID $(cat "$pif"))"
+        else log "未运行"; fi;;
+  esac
+}
+
+cmd_lan() {
+  local act="${1:-status}"
+  case "$act" in
+    on)
+      sed -i 's/^ALLOW_LAN=.*/ALLOW_LAN=true/' "$SG_ETC/profile.conf"
+      python3 "$SG_HOME/lib/sub2cfg.py" fetch >/dev/null || die "重生成配置失败"
+      if is_running; then sg_restart; fi
+      local ip; ip=$(ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -1)
+      log "局域网共享已开启：其它设备把 HTTP/SOCKS5 代理设为 $(c_b "${ip:-本机IP}:${MIXED_PORT}")"
+      ;;
+    off)
+      sed -i 's/^ALLOW_LAN=.*/ALLOW_LAN=false/' "$SG_ETC/profile.conf"
+      python3 "$SG_HOME/lib/sub2cfg.py" fetch >/dev/null || die "重生成配置失败"
+      is_running && sg_restart
+      log "局域网共享已关闭（仅本机 127.0.0.1 可用）"
+      ;;
+    *) grep '^ALLOW_LAN' "$SG_ETC/profile.conf";;
+  esac
+}
+
+cmd_mode() {
+  need_running
+  local m="${1:-rule}"
+  api /configs PATCH "{\"mode\":\"$m\"}" >/dev/null || die "切换模式失败"
+  if [ "$m" = "global" ]; then
+    set_group2="GLOBAL"
+    python3 - "$API" "$CONTROLLER_SECRET" "${MAIN_GROUP:-SG}" <<'PYEOF'
+import json,sys,urllib.parse,urllib.request
+api,secret,group=sys.argv[1:4]
+req=urllib.request.Request(api+"/proxies/GLOBAL",data=json.dumps({"name":group}).encode(),
+    method="PUT",headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json"})
+try: urllib.request.urlopen(req,timeout=5)
+except Exception as e: print("GLOBAL set failed:",e)
+PYEOF
+    log "模式 -> $(c_b global) 全部流量走 $(c_y "${MAIN_GROUP:-SG}")"
+  else
+    log "模式 -> $(c_b rule) 国内直连 / 国外走 $(c_y "${MAIN_GROUP:-SG}")"
+  fi
+}
+
+cmd_sub() {
+  log "拉取订阅并生成配置..."
+  python3 "$SG_HOME/lib/sub2cfg.py" fetch || die "订阅更新失败"
+  if is_running; then sg_restart; else log "配置已更新（服务未运行）"; fi
+}
+
+case "${1:-help}" in
+  on)      sg_start; cmd_status;;
+  off)     sg_stop;;
+  toggle)  if is_running; then sg_stop; else sg_start; cmd_status; fi;;
+  restart) sg_restart; cmd_status;;
+  status)  cmd_status "${2:-}";;
+  list|ls) cmd_list;;
+  use)     cmd_use "${2:-}";;
+  test)    cmd_test;;
+  ip)      cmd_ip;;
+  mode)    cmd_mode "${2:-rule}";;
+  sub)     cmd_sub;;
+  tun)     cmd_tun "${2:-status}";;
+  watch)   cmd_watch "${2:-status}";;
+  lan)     cmd_lan "${2:-status}";;
+  pac)     echo "http://127.0.0.1:${WEB_PORT:-18081}/proxy.pac";;
+  web)     cmd_web "${2:-start}";;
+  log)     tail -n "${2:-80}" "$SG_LOG" 2>/dev/null || echo "无日志";;
+  env)     cmd_env;;
+  autostart) cmd_autostart "${2:-status}";;
+  version|-v) "$SG_CORE" -v 2>/dev/null | head -2;;
+  *)       awk 'NR==1{next} /^# =====/{n++; if(n==2) exit} {sub(/^# ?/,""); print}' "${BASH_SOURCE[0]}";;
+esac

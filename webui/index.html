@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SG-VPN · 一键新加坡</title>
+<style>
+  :root{
+    --bg:#0b1020; --card:#141b31; --card2:#1b2440; --line:#25304f;
+    --txt:#e8ecf6; --dim:#8b96b3; --ok:#22c55e; --bad:#ef4444; --gold:#f59e0b;
+    --red:#e2231a;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:radial-gradient(1200px 600px at 50% -10%,#1a2543 0%,#0b1020 55%),#0b1020;
+       color:var(--txt);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft Yahei",sans-serif;
+       min-height:100vh;display:flex;justify-content:center;padding:28px 16px 40px}
+  .wrap{width:100%;max-width:560px}
+  header{display:flex;align-items:center;gap:10px;margin-bottom:20px}
+  .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(160deg,#e2231a,#fff 60%,#e2231a);
+        box-shadow:0 6px 18px rgba(226,35,26,.35)}
+  h1{font-size:17px;margin:0;letter-spacing:.5px}
+  h1 small{display:block;color:var(--dim);font-weight:400;font-size:12px;letter-spacing:0}
+  .badge{margin-left:auto;font-size:12px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);
+         color:var(--dim);background:var(--card)}
+  .badge.on{color:#052e16;background:var(--ok);border-color:var(--ok);font-weight:600}
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);
+        border-radius:18px;padding:22px;margin-bottom:14px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+  .hero{text-align:center;padding:26px 22px 20px}
+  .switch{width:150px;height:150px;border-radius:50%;margin:4px auto 16px;position:relative;cursor:pointer;
+          border:1px solid var(--line);background:#0e1526;display:grid;place-items:center;transition:.25s;user-select:none}
+  .switch:active{transform:scale(.97)}
+  .switch .ring{position:absolute;inset:10px;border-radius:50%;border:2px dashed #2b3757;transition:.3s}
+  .switch .core{width:104px;height:104px;border-radius:50%;display:grid;place-items:center;
+                background:radial-gradient(circle at 50% 30%,#232f52,#131a2c);transition:.3s}
+  .switch .dot{width:64px;height:64px;border-radius:50%;background:#2a3450;transition:.3s;position:relative}
+  .switch .dot::after{content:"⏻";position:absolute;inset:0;display:grid;place-items:center;
+                      font-size:26px;color:#8b96b3}
+  body.on .switch{border-color:rgba(34,197,94,.6);box-shadow:0 0 0 6px rgba(34,197,94,.08),0 0 40px rgba(34,197,94,.25)}
+  body.on .switch .ring{border-color:rgba(34,197,94,.45);animation:spin 14s linear infinite}
+  body.on .switch .dot{background:linear-gradient(160deg,#34d399,#059669);box-shadow:0 0 28px rgba(34,197,94,.55)}
+  body.on .switch .dot::after{color:#04170d;content:"✓"}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .state{font-size:19px;font-weight:600;letter-spacing:.5px}
+  .sub{color:var(--dim);font-size:13px;margin-top:6px}
+  .spin{display:inline-block;animation:spin 1s linear infinite}
+  .hero .hint{margin-top:14px;font-size:12px;color:var(--dim)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
+  .kv{background:#101830;border:1px solid var(--line);border-radius:12px;padding:11px 13px;min-width:0}
+  .kv b{display:block;font-size:11px;color:var(--dim);font-weight:500;margin-bottom:3px}
+  .kv span{font-size:14px;word-break:break-all}
+  .seg{display:flex;background:#101830;border:1px solid var(--line);border-radius:12px;padding:4px;gap:4px}
+  .seg button{flex:1;background:none;border:0;color:var(--dim);padding:8px 6px;border-radius:9px;
+              font-size:13px;cursor:pointer;transition:.15s}
+  .seg button.sel{background:#243156;color:#fff;font-weight:600}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+  .row h3{margin:0;font-size:14px;font-weight:600}
+  .btn{background:#243156;color:var(--txt);border:1px solid var(--line);border-radius:10px;
+       padding:7px 13px;font-size:12.5px;cursor:pointer;transition:.15s}
+  .btn:hover{background:#2c3d6b}
+  .btn:active{transform:translateY(1px)}
+  .nodes{display:flex;flex-direction:column;gap:8px}
+  .node{display:flex;align-items:center;gap:10px;background:#101830;border:1px solid var(--line);
+        border-radius:11px;padding:11px 13px;cursor:pointer;transition:.15s}
+  .node:hover{border-color:#33436e}
+  .node.sel{border-color:var(--ok);background:rgba(34,197,94,.08)}
+  .node .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}
+  .node .d{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .node .d.ok{color:var(--ok)} .node .d.bad{color:var(--bad)}
+  .flag{width:20px;height:14px;border-radius:3px;flex:none;
+        background:linear-gradient(180deg,#e2231a 0 50%,#fff 50% 100%);position:relative;overflow:hidden}
+  .flag::after{content:"";position:absolute;left:-3px;top:-3px;width:12px;height:9px;border-radius:50%;
+               background:#fff}
+  .flag::before{content:"☾";position:absolute;left:-1px;top:-4px;font-size:9px;color:#e2231a;z-index:2}
+  pre.log{background:#080d1a;border:1px solid var(--line);border-radius:11px;padding:12px;
+          font-size:11.5px;line-height:1.5;color:#9fb0d4;max-height:180px;overflow:auto;margin:0;
+          white-space:pre-wrap;word-break:break-all}
+  footer{text-align:center;color:#5c6789;font-size:11.5px;margin-top:18px}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);
+         background:#243156;border:1px solid #33436e;color:#fff;padding:10px 18px;border-radius:12px;
+         font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:9;max-width:90vw}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"></div>
+    <h1>SG-VPN 新加坡专线<small>mihomo · 一键开关</small></h1>
+    <div class="badge" id="badge">检测中</div>
+  </header>
+
+  <div class="card hero">
+    <div class="switch" id="toggle" title="点击开/关">
+      <div class="ring"></div>
+      <div class="core"><div class="dot"></div></div>
+    </div>
+    <div class="state" id="state">正在检测…</div>
+    <div class="sub" id="subline">—</div>
+    <div class="grid" style="margin-top:18px">
+      <div class="kv"><b>出口 IP / 归属地</b><span id="exit">—</span></div>
+      <div class="kv"><b>当前节点</b><span id="cur">—</span></div>
+    </div>
+    <div class="hint" id="hint">点击圆环一键开启，全部流量走新加坡</div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h3>代理模式</h3>
+      <button class="btn" id="btn-test">测速</button>
+    </div>
+    <div class="seg" id="mode">
+      <button data-m="rule" class="sel">规则分流</button>
+      <button data-m="global">全局代理</button>
+    </div>
+    <div class="grid" style="margin-top:12px">
+      <div class="kv"><b>本地代理端口</b><span id="port">—</span></div>
+      <div class="kv"><b>运行时长</b><span id="uptime">—</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <h3>新加坡节点</h3>
+      <button class="btn" id="btn-sub">更新订阅</button>
+    </div>
+    <div class="nodes" id="nodes"><div class="node"><div class="nm" style="color:var(--dim)">加载中…</div></div></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><h3>运行日志</h3><button class="btn" id="btn-log">刷新</button></div>
+    <pre class="log" id="log">—</pre>
+  </div>
+
+  <footer>SG-VPN 插件 · 订阅节点自动同步 · <span id="ver">-</span></footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+let busy = false;
+
+function toast(msg, ms=2200){
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), ms);
+}
+function fmtDelay(d){ return d>0 ? d+'ms' : '超时'; }
+
+function render(st){
+  document.body.classList.toggle('on', st.running);
+  $('#badge').className = 'badge' + (st.running ? ' on' : '');
+  $('#badge').textContent = st.running ? '已连接' : '未连接';
+  $('#state').textContent = st.running ? '新加坡网络已开启' : '点击开启新加坡网络';
+  $('#subline').textContent = st.running
+      ? `全部流量经新加坡出口 · ${st.selected || '选择中'}`
+      : '当前为本地直连，点击圆环一键开启';
+  $('#exit').textContent = st.exit
+      ? `${st.exit.ip} · ${st.exit.country} ${st.exit.city||''}`
+      : (st.running ? '查询中…' : '—');
+  $('#cur').textContent = st.selected || '—';
+  $('#port').textContent = `127.0.0.1:${st.port} (HTTP/SOCKS5)`;
+  $('#uptime').textContent = st.uptime || '—';
+  $('#ver').textContent = st.version ? 'core ' + st.version : 'core -';
+  document.querySelectorAll('#mode button').forEach(b=>
+      b.classList.toggle('sel', b.dataset.m === (st.mode||'rule')));
+
+  const box = $('#nodes');
+  if (!st.nodes || !st.nodes.length){
+    box.innerHTML = '<div class="node"><div class="nm" style="color:var(--dim)">暂无节点，点「更新订阅」</div></div>';
+    return;
+  }
+  box.innerHTML = st.nodes.map(n=>{
+    const cls = n.delay>0 ? (n.delay<800?'ok':'bad') : '';
+    return `<div class="node ${n.name===st.selected?'sel':''}" data-n="${encodeURIComponent(n.name)}">
+      <div class="flag"></div>
+      <div class="nm">${n.name}</div>
+      <div class="d ${cls}">${fmtDelay(n.delay)}</div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.node').forEach(el=>el.onclick=()=>select(el.dataset.n ? decodeURIComponent(el.dataset.n):''));
+}
+
+async function post(path, body){
+  const r = await fetch('/api/'+path, {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body||{})});
+  return r.json();
+}
+async function refresh(){ try{ render(await (await fetch('/api/status')).json()); }catch(e){} }
+
+async function toggle(){
+  if (busy) return; busy = true;
+  const on = document.body.classList.contains('on');
+  $('#state').textContent = on ? '正在关闭…' : '正在连接新加坡…';
+  $('#state').innerHTML += ' <span class="spin">◌</span>';
+  try{
+    const r = await post('toggle');
+    render(r.status);
+    toast(r.status.running ? '✔ 新加坡网络已开启' : '■ 已恢复直连');
+  }catch(e){ toast('操作失败: '+e); }
+  busy = false;
+}
+
+async function select(name){
+  if (!name) return;
+  toast('切换节点…');
+  const r = await post('select', {name});
+  if (r.status) render(r.status);
+  toast(r.ok ? '已切换到 '+name : '切换失败');
+}
+
+$('#toggle').onclick = toggle;
+document.querySelectorAll('#mode button').forEach(b=> b.onclick = async ()=>{
+  const m = b.dataset.m;
+  toast(m==='global' ? '全局模式：所有流量走新加坡' : '规则分流：国内直连，国外走新加坡');
+  const r = await post('mode', {mode:m});
+  if (r.status) render(r.status);
+});
+$('#btn-test').onclick = async ()=>{ toast('测速中…'); const r = await post('test'); if (r.status) render(r.status); toast('测速完成'); };
+$('#btn-sub').onclick = async ()=>{ toast('正在拉取订阅…',4000); const r = await post('sub'); if (r.status) render(r.status); toast(r.ok?'订阅已更新':'更新失败',3000); };
+$('#btn-log').onclick = async ()=>{ const r = await (await fetch('/api/log?lines=120')).json(); $('#log').textContent = r.log || '(空)'; };
+
+refresh(); setInterval(refresh, 5000);
+setTimeout(()=>{ $('#btn-log').click(); }, 300);
+</script>
+</body>
+</html>
