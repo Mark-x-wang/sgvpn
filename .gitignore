@@ -1,0 +1,21 @@
+# 运行期产物
+core/
+var/
+etc/config.yaml
+etc/*.dat
+etc/*.mmdb
+etc/*.log
+# 本地私密配置（含订阅地址与控制器密钥）
+etc/profile.conf
+# 安装器生成的 PATH 快捷入口
+/sgvpn
+# 杂项
+*.log
+*.gz
+.DS_Store
+etc/cache.db
+etc/*.metadb
+etc/sgvpn.service
+__pycache__/
+*.pyc
+/push_github.sh
